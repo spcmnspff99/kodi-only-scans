@@ -214,6 +214,24 @@ def _relative_path_after_share(target_path: str, share_name: str) -> Optional[st
     return "/".join(rel_parts)
 
 
+def _infer_library_type_from_path(target_path: str) -> Optional[str]:
+    """Infer 'movies' or 'tv' from a path that doesn't match a share name.
+
+    Sonarr/Radarr sometimes send paths like ``/tv/Show Name`` or
+    ``/movies/Foo (2020)`` when the share root is the library root.  Map
+    common first-path-segment aliases to the library type.
+    """
+    parts = [part for part in _normalize_target_path(target_path).split("/") if part]
+    if not parts:
+        return None
+    first = parts[0].lower()
+    if first in ("tv", "tvshows", "shows", "series"):
+        return "tv"
+    if first in ("movies", "movie", "films", "film"):
+        return "movies"
+    return None
+
+
 def _find_tv_show_root_rel(tv_share: str, scan_rel: str) -> str:
     current_rel = scan_rel.strip("/\\")
     while True:
@@ -228,10 +246,16 @@ def _find_tv_show_root_rel(tv_share: str, scan_rel: str) -> str:
 
 
 def _resolve_scan_target(target_path: str) -> Optional[dict]:
-    """Resolve a Sonarr/Radarr/Kodi target path to a library share and scan root."""
+    """Resolve a Sonarr/Radarr/Kodi target path to a library share and scan root.
+
+    Handles both explicit share paths (``/TV_Shows/Show/Season 01``) and
+    alias-style paths (``/tv/Show``, ``/movies/Foo``) by inferring the library
+    type from the first path segment when the share name doesn't match.
+    """
     if not target_path:
         return None
 
+    # First pass: try exact share name matching
     for share_name, library_type in (
         (SMB_MOVIES_SHARE, "movies"),
         (SMB_TV_SHARE, "tv"),
@@ -240,29 +264,56 @@ def _resolve_scan_target(target_path: str) -> Optional[dict]:
             continue
 
         rel_path = _relative_path_after_share(target_path, share_name)
-        if rel_path is None:
-            continue
+        if rel_path is not None:
+            scan_rel = rel_path.strip("/\\")
+            if scan_rel and _looks_like_file_path(scan_rel):
+                scan_rel = posixpath.dirname(scan_rel)
+                if scan_rel == ".":
+                    scan_rel = ""
 
-        scan_rel = rel_path.strip("/\\")
-        if scan_rel and _looks_like_file_path(scan_rel):
-            scan_rel = posixpath.dirname(scan_rel)
-            if scan_rel == ".":
-                scan_rel = ""
+            if library_type == "tv":
+                show_root_rel = _find_tv_show_root_rel(share_name, scan_rel)
+                return {
+                    "library_type": library_type,
+                    "share": share_name,
+                    "scan_rel": scan_rel,
+                    "show_root_rel": show_root_rel,
+                }
 
-        if library_type == "tv":
-            show_root_rel = _find_tv_show_root_rel(share_name, scan_rel)
             return {
                 "library_type": library_type,
                 "share": share_name,
                 "scan_rel": scan_rel,
-                "show_root_rel": show_root_rel,
             }
 
-        return {
-            "library_type": library_type,
-            "share": share_name,
-            "scan_rel": scan_rel,
-        }
+    # Second pass: infer library type from path alias (e.g. /tv/Show -> TV_Shows/Show)
+    inferred_type = _infer_library_type_from_path(target_path)
+    if inferred_type:
+        share_name = SMB_TV_SHARE if inferred_type == "tv" else SMB_MOVIES_SHARE
+        if share_name:
+            # Strip the alias segment (e.g. remove "tv/" prefix)
+            parts = [part for part in _normalize_target_path(target_path).split("/") if part]
+            rel_path = "/".join(parts[1:]) if len(parts) > 1 else ""
+            scan_rel = rel_path.strip("/\\")
+            if scan_rel and _looks_like_file_path(scan_rel):
+                scan_rel = posixpath.dirname(scan_rel)
+                if scan_rel == ".":
+                    scan_rel = ""
+
+            if inferred_type == "tv":
+                show_root_rel = _find_tv_show_root_rel(share_name, scan_rel)
+                return {
+                    "library_type": inferred_type,
+                    "share": share_name,
+                    "scan_rel": scan_rel,
+                    "show_root_rel": show_root_rel,
+                }
+
+            return {
+                "library_type": inferred_type,
+                "share": share_name,
+                "scan_rel": scan_rel,
+            }
 
     return None
 
@@ -525,7 +576,12 @@ def _legacy_run_scan() -> None:
 
 
 def run_scan(target_path: str | None = None, trigger_source: str = "unknown") -> None:
-    """Full scan by default, or a targeted scan when *target_path* is provided."""
+    """Full scan by default, or a targeted scan when *target_path* is provided.
+
+    Webhook-triggered scans (Sonarr/Radarr) with a target path are strictly
+    targeted: if the path cannot be resolved to a configured share, the scan
+    fails with an error instead of falling back to a full-library scan.
+    """
     if not SMB_HOST or not DB_HOST:
         logger.warning("SMB_HOST or DB_HOST not configured – scan skipped.")
         return
@@ -555,9 +611,22 @@ def run_scan(target_path: str | None = None, trigger_source: str = "unknown") ->
 
         target = _resolve_scan_target(target_path) if target_path else None
 
+        # Strict targeting: webhook-provided paths that cannot be resolved
+        # must not trigger a full scan.
+        if target_path and target is None:
+            msg = (
+                f"Target path does not map to a configured share "
+                f"(Movies={SMB_MOVIES_SHARE!r}, TV={SMB_TV_SHARE!r}): {target_path}"
+            )
+            logger.error(msg)
+            errors.append(msg)
+            _finish_scan_record(scan_id, "failed", 0, 0, "\n".join(errors))
+            return
+
         db_conn = get_connection(DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME)
         try:
             if target is None:
+                # Full scan (manual/scheduled only – no target_path provided)
                 movies_path = resolve_share_path(
                     SMB_HOST, SMB_MOVIES_SHARE, SMB_MOVIES_PATH, library_type="movies"
                 )
@@ -596,17 +665,10 @@ def run_scan(target_path: str | None = None, trigger_source: str = "unknown") ->
                             # scan root only when the listing genuinely succeeded.
                             _reconcile_empty_scan_root(db_conn, target["share"], scan_rel, errors)
                     else:
-                        logger.warning(
-                            "Target movie path not found: %s. Falling back to full movies root scan.",
-                            scan_rel,
-                        )
-                        root_movies_path = resolve_share_path(
-                            SMB_HOST,
-                            target["share"],
-                            SMB_MOVIES_PATH,
-                            library_type="movies",
-                        )
-                        movies_added += _scan_movies_tree(db_conn, target["share"], root_movies_path, errors)[0]
+                        # Targeted scan: do NOT fall back to a full scan.
+                        msg = f"Targeted movie path not found on share: {scan_rel}"
+                        logger.warning(msg)
+                        errors.append(msg)
                 else:
                     scan_rel = resolve_share_path(
                         SMB_HOST, target["share"], target["scan_rel"], library_type="tv"
