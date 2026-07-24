@@ -15,7 +15,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application source
-COPY main.py nfo_parser.py smb_walker.py db_ops.py ./
+COPY *.py ./
 COPY templates/ templates/
 
 # Persistent volume for SQLite scan history
