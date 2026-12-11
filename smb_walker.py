@@ -399,7 +399,8 @@ def _walk(
 
         stem = os.path.splitext(fname)[0]
         nfo_unc = None
-        matched_nfo = nfo_names_by_stem.get(stem.casefold())
+        exact_nfo = stem + ".nfo"
+        matched_nfo = exact_nfo if exact_nfo in file_names else nfo_names_by_stem.get(stem.casefold())
         if not matched_nfo and movie_nfo_fallback and video_count == 1:
             matched_nfo = lower_file_names.get("movie.nfo")
         if matched_nfo:
