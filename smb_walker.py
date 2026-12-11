@@ -374,9 +374,14 @@ def _walk(server: str, share: str, unc_dir: str) -> Iterator[VideoFile]:
         else:
             file_names.add(entry.name)
 
-    # Build a case-insensitive lookup once for predictable art sidecar matching.
+    # Build case-insensitive lookups once for predictable sidecar matching.
     lower_file_names = {name.lower(): name for name in file_names}
     all_files = tuple(sorted(file_names))
+    nfo_names_by_stem = {
+        os.path.splitext(name)[0].casefold(): name
+        for name in file_names
+        if name.lower().endswith(".nfo")
+    }
 
     # Yield video files in this directory
     for fname in file_names:
@@ -386,18 +391,9 @@ def _walk(server: str, share: str, unc_dir: str) -> Iterator[VideoFile]:
 
         stem = os.path.splitext(fname)[0]
         nfo_unc = None
-        nfo_candidates = [name for name in file_names if name.lower().endswith(".nfo")]
-        stem_nfo_name = stem + ".nfo"
-        if stem_nfo_name in file_names:
-            nfo_unc = f"{unc_dir}\\{stem_nfo_name}"
-        elif len(nfo_candidates) == 1:
-            nfo_unc = f"{unc_dir}\\{nfo_candidates[0]}"
-        elif nfo_candidates:
-            preferred_nfo = sorted(
-                nfo_candidates,
-                key=lambda name: 0 if os.path.splitext(name)[0].lower() == stem.lower() else 1,
-            )[0]
-            nfo_unc = f"{unc_dir}\\{preferred_nfo}"
+        matched_nfo = nfo_names_by_stem.get(stem.casefold())
+        if matched_nfo:
+            nfo_unc = f"{unc_dir}\\{matched_nfo}"
 
         poster_unc = None
         for art_name in ("poster.jpg", "poster.jpeg", "folder.jpg", "folder.jpeg"):
