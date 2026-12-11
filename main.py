@@ -535,7 +535,9 @@ def _legacy_run_scan() -> None:
             logger.info(
                 "Scanning movies: smb://%s/%s/%s", SMB_HOST, SMB_MOVIES_SHARE, movies_path
             )
-            for vf in walk_videos(SMB_HOST, SMB_MOVIES_SHARE, movies_path):
+            for vf in walk_videos(
+                SMB_HOST, SMB_MOVIES_SHARE, movies_path, movie_nfo_fallback=True
+            ):
                 if vf.is_trailer or vf.is_sample:
                     continue
                 try:
@@ -1100,7 +1102,8 @@ def _scan_movies_tree(db_conn, movies_share: str, movies_path: str, errors: list
     movies_added = 0
     dirs_seen = 0
     for unc_dir, group in groupby(
-        walk_videos(SMB_HOST, movies_share, movies_path), key=lambda v: v.unc_dir
+        walk_videos(SMB_HOST, movies_share, movies_path, movie_nfo_fallback=True),
+        key=lambda v: v.unc_dir
     ):
         videos = sorted(group, key=lambda v: v.filename.lower())
         dirs_seen += 1

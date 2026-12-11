@@ -341,24 +341,29 @@ def _normalize_name(name: str) -> str:
 # Walker
 # ---------------------------------------------------------------------------
 
-def walk_videos(server: str, share: str, base_path: str) -> Iterator[VideoFile]:
+def walk_videos(
+    server: str, share: str, base_path: str, *, movie_nfo_fallback: bool = False
+) -> Iterator[VideoFile]:
     """Recursively walk *base_path* on the SMB share and yield one
     :class:`VideoFile` per video file found.
 
     A sibling ``.nfo`` file (same stem, ``.nfo`` extension) is included if
-    present; otherwise ``nfo_unc`` is ``None``.
+    present. Movie scans may also use ``movie.nfo`` in single-video directories.
 
     Args:
         server:    Hostname or IP address of the SMB server.
         share:     Share name (e.g. ``"media"``).
         base_path: Path within the share (e.g. ``"Movies"`` or ``"TV/Breaking Bad"``).
+        movie_nfo_fallback: Allow ``movie.nfo`` for single-video directories.
     """
     rel = base_path.strip("/\\").replace("/", "\\")
     unc_root = f"\\\\{server}\\{share}\\{rel}" if rel else f"\\\\{server}\\{share}"
-    yield from _walk(server, share, unc_root)
+    yield from _walk(server, share, unc_root, movie_nfo_fallback)
 
 
-def _walk(server: str, share: str, unc_dir: str) -> Iterator[VideoFile]:
+def _walk(
+    server: str, share: str, unc_dir: str, movie_nfo_fallback: bool
+) -> Iterator[VideoFile]:
     try:
         entries = list(smbclient.scandir(unc_dir))
     except Exception as exc:
@@ -382,6 +387,9 @@ def _walk(server: str, share: str, unc_dir: str) -> Iterator[VideoFile]:
         for name in file_names
         if name.lower().endswith(".nfo")
     }
+    video_count = sum(
+        os.path.splitext(name)[1].lower() in VIDEO_EXTENSIONS for name in file_names
+    )
 
     # Yield video files in this directory
     for fname in file_names:
@@ -392,6 +400,8 @@ def _walk(server: str, share: str, unc_dir: str) -> Iterator[VideoFile]:
         stem = os.path.splitext(fname)[0]
         nfo_unc = None
         matched_nfo = nfo_names_by_stem.get(stem.casefold())
+        if not matched_nfo and movie_nfo_fallback and video_count == 1:
+            matched_nfo = lower_file_names.get("movie.nfo")
         if matched_nfo:
             nfo_unc = f"{unc_dir}\\{matched_nfo}"
 
@@ -433,7 +443,7 @@ def _walk(server: str, share: str, unc_dir: str) -> Iterator[VideoFile]:
 
     # Recurse
     for dname in dir_names:
-        yield from _walk(server, share, f"{unc_dir}\\{dname}")
+        yield from _walk(server, share, f"{unc_dir}\\{dname}", movie_nfo_fallback)
 
 
 # ---------------------------------------------------------------------------
