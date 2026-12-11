@@ -11,6 +11,8 @@ services:
       TZ: America/Boise
     volumes:
       - scanner-data:/data
+    networks:
+      - proxy
     # Optional: run an initial scan immediately on startup
     # (remove if you prefer cron-only or manual triggers)
     # command: >
@@ -21,3 +23,8 @@ services:
 volumes:
   scanner-data:
     driver: local
+
+networks:
+  proxy:
+    driver: bridge
+    external: true
