@@ -33,6 +33,20 @@ class TestMovieNfoFallback(unittest.TestCase):
         videos = self.walk(["Alien.mkv", "Alien.nfo", "movie.nfo"], movie_nfo_fallback=True)
         self.assertEqual(videos[0].nfo_unc, ROOT + r"\Alien.nfo")
 
+    def test_exact_case_sidecars_take_precedence_over_casefold_collisions(self):
+        videos = self.walk(["Movie.mkv", "movie.mkv", "Movie.nfo", "movie.nfo"])
+        self.assertEqual(
+            {video.unc_path: video.nfo_unc for video in videos},
+            {
+                ROOT + r"\Movie.mkv": ROOT + r"\Movie.nfo",
+                ROOT + r"\movie.mkv": ROOT + r"\movie.nfo",
+            },
+        )
+
+    def test_matching_sidecar_remains_case_insensitive(self):
+        videos = self.walk(["Alien.mkv", "alien.NFO"])
+        self.assertEqual(videos[0].nfo_unc, ROOT + r"\alien.NFO")
+
     def test_tv_scan_does_not_use_movie_nfo(self):
         videos = self.walk(["Show.S01E01.mkv", "movie.nfo"])
         self.assertIsNone(videos[0].nfo_unc)
